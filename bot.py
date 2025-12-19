@@ -4,8 +4,12 @@ from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 from semantic_search import search_formulas
-from config import BOT_TOKEN
 from data import PHYSICS_DATA
+
+# Получаем токен из переменной окружения
+BOT_TOKEN = os.getenv('BOT_TOKEN')
+if not BOT_TOKEN:
+    raise ValueError("BOT_TOKEN не установлен! Установите переменную окружения BOT_TOKEN на Render.")
 
 # Настройка логирования
 logging.basicConfig(
