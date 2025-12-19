@@ -1,25 +1,54 @@
 """
 Модуль семантического поиска формул по смыслу
 """
+import os
 from sentence_transformers import SentenceTransformer, util
 from data import PHYSICS_DATA
 
-# Загружаем модель (один раз при импорте)
-print("Загрузка модели семантического поиска...")
-model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
-print("Модель загружена!")
+# Отключаем GPU для экономии памяти (используем только CPU)
+os.environ['CUDA_VISIBLE_DEVICES'] = ''
 
-# Собираем все названия подразделов (формулы)
-formula_items = []  # [(section, subsection), ...]
-formula_names = []  # ["Равномерное движение", ...]
+# Ленивая загрузка модели
+_model = None
+_formula_embeddings = None
+_formula_items = None
+_formula_names = None
 
-for section, subsections in PHYSICS_DATA.items():
-    for subsection in subsections.keys():
-        formula_items.append((section, subsection))
-        formula_names.append(f"{subsection} ({section})")
 
-# Создаем эмбеддинги для всех формул
-formula_embeddings = model.encode(formula_names, convert_to_tensor=True)
+def _load_model():
+    """Загружает модель при первом использовании"""
+    global _model
+    if _model is None:
+        print("Загрузка модели семантического поиска...")
+        # Используем более лёгкую модель для экономии памяти
+        _model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
+        # Принудительно используем CPU
+        _model = _model.to('cpu')
+        print("Модель загружена!")
+    return _model
+
+
+def _init_formulas():
+    """Инициализирует данные формул один раз"""
+    global _formula_items, _formula_names, _formula_embeddings
+    
+    if _formula_items is None:
+        # Собираем все названия подразделов (формулы)
+        _formula_items = []  # [(section, subsection), ...]
+        _formula_names = []  # ["Равномерное движение", ...]
+        
+        for section, subsections in PHYSICS_DATA.items():
+            for subsection in subsections.keys():
+                _formula_items.append((section, subsection))
+                _formula_names.append(f"{subsection} ({section})")
+        
+        # Создаем эмбеддинги для всех формул (на CPU, не в тензорах)
+        model = _load_model()
+        print("Создание эмбеддингов формул...")
+        _formula_embeddings = model.encode(_formula_names, convert_to_tensor=False)
+        print("Эмбеддинги готовы!")
+    
+    return _formula_items, _formula_names, _formula_embeddings
 
 
 def search_formulas(query: str, top_k: int = 5) -> list:
@@ -33,16 +62,35 @@ def search_formulas(query: str, top_k: int = 5) -> list:
     Returns:
         Список кортежей [(section, subsection, score), ...]
     """
-    query_embedding = model.encode(query, convert_to_tensor=True)
-    scores = util.cos_sim(query_embedding, formula_embeddings)[0]
+    import numpy as np
+    
+    # Инициализируем данные при первом вызове
+    formula_items, formula_names, formula_embeddings = _init_formulas()
+    model = _load_model()
+    
+    # Кодируем запрос (на CPU, не в тензорах)
+    query_embedding = model.encode(query, convert_to_tensor=False)
+    
+    # Вычисляем косинусное сходство вручную (экономнее памяти)
+    query_norm = np.linalg.norm(query_embedding)
+    scores = []
+    for emb in formula_embeddings:
+        emb_norm = np.linalg.norm(emb)
+        if emb_norm > 0 and query_norm > 0:
+            score = np.dot(query_embedding, emb) / (query_norm * emb_norm)
+        else:
+            score = 0.0
+        scores.append(score)
+    
+    scores = np.array(scores)
     
     # Получаем top_k лучших результатов
-    top_indices = scores.argsort(descending=True)[:top_k]
+    top_indices = np.argsort(scores)[::-1][:top_k]
     
     results = []
     for idx in top_indices:
         section, subsection = formula_items[idx]
-        score = scores[idx].item()
+        score = float(scores[idx])
         if score > 0.3:  # Минимальный порог релевантности
             results.append((section, subsection, score))
     
